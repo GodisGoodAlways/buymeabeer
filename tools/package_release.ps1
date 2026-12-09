@@ -3,7 +3,7 @@ param(
     [string]$Tag = "",
     [string]$AppsFile = "",
     [string]$WorkDir = "",
-    [string]$VolumeSize = "1900m",
+    [string]$VolumeSize = "2040m",
     [switch]$NoUpload,
     [switch]$Replace
 )
