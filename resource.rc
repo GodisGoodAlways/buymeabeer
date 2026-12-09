@@ -1,0 +1,2 @@
+// Windows uses the first icon in the exe for Explorer, the taskbar and Alt+Tab.
+1 ICON "app.ico"

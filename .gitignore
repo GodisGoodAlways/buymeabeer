@@ -1,0 +1,41 @@
+# Cargo build output
+/target/
+
+# Rust leftovers
+*.rs.bk
+*.rlib
+
+# Windows build artifacts (windres object, debug symbols, import/export files)
+*.o
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+
+# Built exe copies (the release build lives in target/, the deploy copy is outside the repo)
+/portable_launcher.exe
+/PortableStart.exe
+
+# Editor and IDE files
+.vscode/
+.idea/
+*.iml
+*.swp
+*~
+
+# OS junk files
+Thumbs.db
+ehthumbs.db
+desktop.ini
+.DS_Store
+$RECYCLE.BIN/
+
+# Logs and temporary files
+*.log
+*.tmp
+*.bak
+
+# Local secrets
+.env
+.env.*
