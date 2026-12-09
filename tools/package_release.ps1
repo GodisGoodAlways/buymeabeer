@@ -226,6 +226,11 @@ if ($zipExit -gt 1) { Fail "7-Zip failed (exit $zipExit)" }
 
 $parts = @(Get-ChildItem -LiteralPath $WorkDir -Filter "PortableStart-$Tag.zip*" | Sort-Object Name)
 if ($parts.Count -eq 0) { Fail "No ZIP file was made." }
+if ($parts.Count -eq 1 -and $parts[0].Name.EndsWith(".zip.001")) {
+    $single = Join-Path $WorkDir "PortableStart-$Tag.zip"
+    Move-Item -LiteralPath $parts[0].FullName -Destination $single -Force
+    $parts = @(Get-Item -LiteralPath $single)
+}
 foreach ($part in $parts) {
     Write-Host ("  {0}  {1:N0} MB" -f $part.Name, ($part.Length / 1MB))
     if ($part.Length -gt 2GB) { Fail "A part is over 2 GB: $($part.Name)" }
