@@ -4,6 +4,8 @@ A start menu for a portable Windows drive. One `PortableStart.exe` scans the
 drive, shows the apps as tiles, and starts them. Nothing is installed. The
 favorites and settings file travels with the drive.
 
+![PortableStart start menu](docs/screenshot.png)
+
 ## Features
 
 - App grid with live search: type a name and press Enter to start the top match.
