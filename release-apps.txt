@@ -1,0 +1,24 @@
+# App folders included in the release package.
+# One folder per line, relative to the drive root.
+# Lines starting with # are ignored.
+#
+# Portable favorites (pinned tiles):
+_PortableApps\AtomPlanner
+_PortableApps\Bible
+_PortableApps\Falkon
+_PortableApps\GridCraft
+_PortableApps\IT-Toolkit-0.1.5-portable-win-x64
+_PortableApps\KitchenBook-0.1.0-portable
+_PortableApps\Krokiet
+_PortableApps\Lemonade
+_PortableApps\PdfCraft
+_PortableApps\PhotoCraft
+_PortableApps\RevoUninstaller_Portable
+_PortableApps\Rufus
+_PortableApps\WordCraft
+#
+# Scoop favorites (pinned tiles):
+Scoop\apps\everything
+Scoop\apps\nirlauncher
+Scoop\apps\sysinternals
+Scoop\apps\wiztree

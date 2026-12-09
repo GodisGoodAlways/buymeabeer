@@ -82,6 +82,25 @@ Output: `target\release\portable_launcher.exe`. Copy it to the drive root as
 Keep `app.ico`, `app_icon_64.rgba`, and `donate_434x100.rgba` in the project.
 The build reads them.
 
+## Release package
+
+`tools\package_release.ps1` builds the exe and packs the favorite apps from
+`release-apps.txt`, the config files, the fonts, and a portable Scoop copy into
+a ZIP. It uploads the ZIP to the GitHub release for the tag.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\package_release.ps1 -Tag v0.1.0
+```
+
+Use `-NoUpload` to make the ZIP without uploading it. The ZIP is split into
+parts under 2 GB when it is larger than the GitHub release limit.
+
+The package also holds `OPTIONAL-APPS.md`. It lists the apps that are not in the
+ZIP, so users can install them from the launcher's Packages window.
+
+The GitHub Actions workflow builds `PortableStart.exe` when a version tag is
+pushed. Run the packaging script to add the full ZIP to that release.
+
 ## Tests
 
 ```sh
