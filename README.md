@@ -20,6 +20,8 @@ favorites and settings file travels with the drive.
 - All paths are relative to the drive root, so the same copy works on `D:`,
   `E:`, or `F:`.
 
+In the Portable start with bundled apps nirsoft apps do trigger Microsoft defender as they are password crackers
+
 ## How it finds apps
 
 The launcher walks up from its own exe to the folder that holds `Scoop\` or
