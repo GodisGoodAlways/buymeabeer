@@ -182,7 +182,8 @@ struct PortableLauncher {
     pkg_apps: Vec<(String, String)>,
     pkg_updates: Vec<(String, String, String)>,
     pkg_search: String,
-    pkg_found: Vec<String>,
+    // Search hits as (app name, bucket), so Install can show where it comes from.
+    pkg_found: Vec<(String, String)>,
     pkg_pending: Option<String>,
     pkg_note: String,
     add_path: String,
@@ -2174,6 +2175,8 @@ impl PkgTask {
 
 enum PkgMsg {
     Output(String),
+    // Search hits found by reading the bucket manifests directly (name, bucket).
+    Found(Vec<(String, String)>),
     Done(i32),
 }
 
@@ -2182,6 +2185,7 @@ struct PkgJob {
     task: PkgTask,
     subject: String,
     text: String,
+    found: Option<Vec<(String, String)>>,
 }
 
 fn scoop_cmd(root: &Path) -> PathBuf {
@@ -2337,22 +2341,190 @@ fn parse_scoop_updates(text: &str) -> Vec<(String, String, String)> {
     out
 }
 
-// Rows of "scoop search": the first column is the package name.
-fn parse_scoop_search(text: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for row in scoop_rows(text) {
+// Rows of "scoop search": name, version, source bucket, binaries.
+// PowerShell does not always format the objects as a table when stdout is a
+// pipe (pwsh prints "@{Name=firefox; Version=...; Source=extras; ...}"), which
+// used to make every search come back empty. Handle both shapes.
+fn parse_scoop_search(text: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let clean = strip_ansi(text);
+    for line in clean.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("@{") {
+            let mut name = None;
+            let mut bucket = String::new();
+            for field in rest.split(';') {
+                let Some((key, value)) = field.split_once('=') else {
+                    continue;
+                };
+                let value = value.trim().trim_end_matches('}').trim();
+                match key.trim() {
+                    "Name" => name = Some(value.to_string()),
+                    "Source" => bucket = value.to_string(),
+                    _ => {}
+                }
+            }
+            if let Some(name) = name {
+                push_found(&mut out, name, bucket);
+            }
+        }
+    }
+    for row in scoop_rows(&clean) {
         let Some(name) = row.first() else {
             continue;
         };
-        if !is_scoop_name(name)
-            || name.eq_ignore_ascii_case("name")
-            || out.iter().any(|known| known == name)
-        {
-            continue;
-        }
-        out.push(name.clone());
+        // Current Scoop prints Name, Version, Source, Binaries; older builds
+        // printed Name, Source. A version column starts with a digit.
+        let bucket = match row.get(2) {
+            Some(source) if row.get(1).is_some_and(|v| looks_like_version(v)) => {
+                source.clone()
+            }
+            _ => String::new(),
+        };
+        push_found(&mut out, name.clone(), bucket);
     }
     out
+}
+
+fn push_found(out: &mut Vec<(String, String)>, name: String, bucket: String) {
+    if !is_scoop_name(&name)
+        || name.eq_ignore_ascii_case("name")
+        || out.iter().any(|(known, _)| known.eq_ignore_ascii_case(&name))
+    {
+        return;
+    }
+    out.push((name, bucket));
+}
+
+// Search the bucket manifests on disk, the way `scoop search` itself does:
+// an app matches when the query hits its name, or a binary it ships. Reading
+// the manifests directly avoids depending on Scoop's PowerShell formatting,
+// git, or the network, and the manifests are always in the release package.
+//
+// Returns None when there is no local bucket to search (the caller then falls
+// back to `scoop search`, which can also ask known remote buckets). An empty
+// Vec means the buckets were searched and nothing matched.
+fn search_scoop_buckets(root: &Path, query: &str) -> Option<Vec<(String, String)>> {
+    let buckets_dir = root.join("Scoop").join("buckets");
+    let mut buckets = sorted_dirs(&buckets_dir);
+    if buckets.is_empty() {
+        return None;
+    }
+    // main/extras first, then the rest alphabetically, like scoop's own order.
+    let rank = |path: &PathBuf| {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_lowercase();
+        match name.as_str() {
+            "main" => 0,
+            "extras" => 1,
+            _ => 2,
+        }
+    };
+    buckets.sort_by(|a, b| rank(a).cmp(&rank(b)).then_with(|| a.cmp(b)));
+
+    let needle = query.trim().to_lowercase();
+    let terms: Vec<String> = needle.split_whitespace().map(str::to_string).collect();
+    if terms.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut out: Vec<(String, String)> = Vec::new();
+    for bucket_path in &buckets {
+        let Some(bucket) = bucket_path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        // Manifests live in <bucket>\bucket; fall back to the bucket root.
+        let nested = bucket_path.join("bucket");
+        let dir = if nested.is_dir() {
+            nested
+        } else {
+            bucket_path.clone()
+        };
+        for entry in walkdir::WalkDir::new(&dir)
+            .max_depth(2)
+            .sort_by_file_name()
+            .into_iter()
+            .flatten()
+        {
+            let path = entry.path();
+            if !path.is_file()
+                || !path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
+            {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            if out.iter().any(|(known, _)| known.eq_ignore_ascii_case(name)) {
+                continue;
+            }
+            let lowered = name.to_lowercase();
+            let by_name = lowered.contains(&needle)
+                || terms.iter().all(|term| lowered.contains(term));
+            if by_name || manifest_bin_matches(path, &terms) {
+                out.push((name.to_string(), bucket.to_string()));
+                if out.len() >= 500 {
+                    return Some(out);
+                }
+            }
+        }
+    }
+    Some(out)
+}
+
+// True when a manifest ships a binary whose name the query hits. Only the
+// "bin" section is looked at, so a word in the description does not match.
+fn manifest_bin_matches(path: &Path, terms: &[String]) -> bool {
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    use std::io::Read;
+    let mut content = String::new();
+    if file.take(512 * 1024).read_to_string(&mut content).is_err() {
+        return false;
+    }
+    let lowered = content.to_lowercase();
+    let Some(start) = lowered.find("\"bin\"") else {
+        return false;
+    };
+    let section = &lowered[start..];
+    // The bin value is a string or an array (of strings or pairs). Scan to its
+    // end instead of guessing from indentation, so later keys never match.
+    let Some(value_start) = section.find(':').map(|pos| pos + 1) else {
+        return false;
+    };
+    let value = section[value_start..].trim_start();
+    let end = if let Some(rest) = value.strip_prefix('[') {
+        // Find the matching bracket; nested pairs are one level deep.
+        let mut depth = 1usize;
+        let mut close = rest.len();
+        for (index, ch) in rest.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = index + ch.len_utf8();
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        value.len() - rest.len() + close
+    } else if value.starts_with('"') {
+        value[1..]
+            .find('"')
+            .map(|pos| pos + 2)
+            .unwrap_or(value.len())
+    } else {
+        0
+    };
+    terms.iter().all(|term| value[..end].contains(term))
 }
 
 impl PortableLauncher {
@@ -2367,7 +2539,18 @@ impl PortableLauncher {
         let root = self.drive_root.clone();
         let scoop = scoop_cmd(&root);
         let (tx, rx) = std::sync::mpsc::channel();
+        let thread_subject = subject.clone();
         std::thread::spawn(move || {
+            // Search reads the bucket manifests on disk first: it needs no
+            // PowerShell formatting, git, or network. `scoop search` is only
+            // the fallback when there is no local bucket at all.
+            if task == PkgTask::Search {
+                if let Some(found) = search_scoop_buckets(&root, &thread_subject) {
+                    let _ = tx.send(PkgMsg::Found(found));
+                    let _ = tx.send(PkgMsg::Done(0));
+                    return;
+                }
+            }
             let mut cmd = Command::new("cmd");
             cmd.arg("/C");
             // The root can hold a space, so quote the scoop path.
@@ -2399,6 +2582,7 @@ impl PortableLauncher {
             task,
             subject,
             text: String::new(),
+            found: None,
         });
     }
 
@@ -2410,6 +2594,7 @@ impl PortableLauncher {
         loop {
             match job.rx.try_recv() {
                 Ok(PkgMsg::Output(text)) => job.text.push_str(&text),
+                Ok(PkgMsg::Found(found)) => job.found = Some(found),
                 Ok(PkgMsg::Done(code)) => {
                     done = Some(code);
                     break;
@@ -2449,8 +2634,19 @@ impl PortableLauncher {
                 };
             }
             PkgTask::Search => {
-                self.pkg_found = parse_scoop_search(&job.text);
-                self.pkg_note = format!("{} result(s).", self.pkg_found.len());
+                // Disk results win; the parsed `scoop search` output is the
+                // fallback used when no local bucket could be read.
+                self.pkg_found = match job.found {
+                    Some(found) => found,
+                    None => parse_scoop_search(&job.text),
+                };
+                self.pkg_note = if self.pkg_found.is_empty() && code != 0 {
+                    format!("Search failed (exit {code}). See the log.")
+                } else if self.pkg_found.is_empty() {
+                    format!("No matches for \"{}\".", job.subject)
+                } else {
+                    format!("{} result(s) for \"{}\".", self.pkg_found.len(), job.subject)
+                };
             }
             PkgTask::Install | PkgTask::Uninstall | PkgTask::UpdateOne | PkgTask::UpdateAll => {
                 self.pkg_note = if code == 0 {
@@ -2807,9 +3003,12 @@ impl PortableLauncher {
                         .id_salt("pkg_found")
                         .max_height(220.0)
                         .show(ui, |ui| {
-                            for name in self.pkg_found.clone() {
+                            for (name, bucket) in self.pkg_found.clone() {
                                 ui.horizontal(|ui| {
                                     ui.monospace(&name);
+                                    if !bucket.is_empty() {
+                                        ui.weak(&bucket);
+                                    }
                                     ui.with_layout(
                                         egui::Layout::right_to_left(egui::Align::Center),
                                         |ui| {
@@ -3901,7 +4100,30 @@ mod package_tests {
             )
         );
         let found = parse_scoop_search(&text);
-        assert_eq!(found, vec!["firefox".to_string(), "firefox-developer".to_string()]);
+        assert_eq!(
+            found,
+            vec![
+                ("firefox".to_string(), String::new()),
+                ("firefox-developer".to_string(), String::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn parses_pwsh_list_format_search_output() {
+        // pwsh does not render a table for piped output; scoop prints the raw
+        // objects, which used to parse as zero results.
+        let text = "Results from local buckets...\n\
+                    @{Name=firefox; Version=133.0; Source=extras; Binaries=}\n\
+                    @{Name=firefox-developer; Version=133.0b9; Source=extras; Binaries=}\n";
+        let found = parse_scoop_search(text);
+        assert_eq!(
+            found,
+            vec![
+                ("firefox".to_string(), "extras".to_string()),
+                ("firefox-developer".to_string(), "extras".to_string()),
+            ]
+        );
     }
 
     #[test]
@@ -3918,7 +4140,75 @@ mod package_tests {
         // One space between the columns, as Scoop writes when the name is longest.
         let text = "Name\n--------------------- -----------------\nbulk-crap-uninstaller 2.5.0.1\n";
         let found = parse_scoop_search(text);
-        assert_eq!(found, vec!["bulk-crap-uninstaller".to_string()]);
+        assert_eq!(
+            found,
+            vec![("bulk-crap-uninstaller".to_string(), String::new())]
+        );
+    }
+
+    #[test]
+    fn searches_bucket_manifests_on_disk() {
+        let dir = std::env::temp_dir().join("portable_launcher_bucket_search_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let extras = dir
+            .join("Scoop")
+            .join("buckets")
+            .join("extras")
+            .join("bucket");
+        let main = dir.join("Scoop").join("buckets").join("main").join("bucket");
+        std::fs::create_dir_all(&extras).unwrap();
+        std::fs::create_dir_all(&main).unwrap();
+        std::fs::write(
+            extras.join("firefox.json"),
+            "{\"version\":\"133.0\",\"bin\":[[\"firefox.exe\",\"firefox\"]]}",
+        )
+        .unwrap();
+        std::fs::write(
+            main.join("ripgrep.json"),
+            "{\"version\":\"14.1.0\",\"bin\":[[\"rg.exe\",\"rg\"]]}",
+        )
+        .unwrap();
+        std::fs::write(
+            main.join("bat.json"),
+            "{\"description\":\"a cat clone\",\"version\":\"0.25.0\",\"bin\":[[\"bat.exe\",\"bat\"]]}",
+        )
+        .unwrap();
+        // Real manifests are pretty-printed with 4-space indent, and a word
+        // after the bin value must not count as a binary match.
+        std::fs::write(
+            main.join("pretty.json"),
+            "{\n    \"version\": \"1.0\",\n    \"bin\": \"pretty.exe\",\n    \"post_install\": [\"run the clone helper\"]\n}",
+        )
+        .unwrap();
+
+        // By name.
+        assert_eq!(
+            search_scoop_buckets(&dir, "fire").unwrap(),
+            vec![("firefox".to_string(), "extras".to_string())]
+        );
+        // By shipped binary, like `scoop search rg` does.
+        assert_eq!(
+            search_scoop_buckets(&dir, "rg").unwrap(),
+            vec![("ripgrep".to_string(), "main".to_string())]
+        );
+        // A word only in the description, or after the bin value, does not match.
+        assert_eq!(search_scoop_buckets(&dir, "clone").unwrap(), Vec::new());
+        // A plain string bin value, as ripgrep ships, matches by binary name.
+        assert_eq!(
+            search_scoop_buckets(&dir, "pretty.exe").unwrap(),
+            vec![("pretty".to_string(), "main".to_string())]
+        );
+        // Buckets present but nothing matched is Some(empty), not a fallback.
+        assert_eq!(search_scoop_buckets(&dir, "zzz").unwrap(), Vec::new());
+
+        // No buckets on disk at all: the caller falls back to `scoop search`.
+        let empty = std::env::temp_dir().join("portable_launcher_no_buckets_test");
+        let _ = std::fs::remove_dir_all(&empty);
+        std::fs::create_dir_all(&empty).unwrap();
+        assert_eq!(search_scoop_buckets(&empty, "fire"), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&empty);
     }
 
     #[test]

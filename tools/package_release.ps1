@@ -130,7 +130,26 @@ foreach ($rel in $selected) {
 Step "Adding the package manager"
 Copy-ScoopApp "scoop"
 Copy-ScoopApp "7zip"
+# Scoop needs git to refresh its buckets. The v0.1.0 package shipped without it,
+# so on a clean machine the buckets could never update and search went stale.
+# Ship the dev drive's git app when there is one; Scoop finds it at
+# apps\git\current\mingw64\bin\git.exe with no shim or PATH changes.
+$shippedGit = $false
+if (Test-Path -LiteralPath (Join-Path $driveRoot "Scoop\apps\git\current")) {
+    Copy-ScoopApp "git"
+    $shippedGit = $true
+    Write-Host "  git (so Scoop can update its buckets on the target machine)"
+} else {
+    Write-Warning "No Scoop git app on the dev drive: bucket updates (and Check for updates) will not work in this package."
+}
 Copy-Tree (Join-Path $driveRoot "Scoop\buckets") (Join-Path $stage "Scoop\buckets")
+# Search reads these manifests directly, so a package with no bucket manifests
+# must fail here instead of shipping a search that can never find anything.
+$manifestCount = @(Get-ChildItem -LiteralPath (Join-Path $stage "Scoop\buckets") -Recurse -Filter "*.json" -File).Count
+if ($manifestCount -lt 100) {
+    Fail "Only $manifestCount bucket manifests were copied (expected thousands). Refusing to ship a package whose search cannot work."
+}
+Write-Host "  $manifestCount bucket manifests"
 $persist = Join-Path $driveRoot "Scoop\persist"
 if (Test-Path -LiteralPath $persist) { Copy-Tree $persist (Join-Path $stage "Scoop\persist") }
 
@@ -159,6 +178,7 @@ foreach ($rel in $selected) {
     if ($rel -like "_PortableApps\*") { $selectedPortable += (Split-Path -Leaf $rel) }
 }
 $skipScoop = $selectedScoop + @("scoop", "7zip")
+if ($shippedGit) { $skipScoop += "git" }
 $scoopOptional = @(Get-ChildItem -LiteralPath (Join-Path $driveRoot "Scoop\apps") -Directory |
     Where-Object { $skipScoop -notcontains $_.Name } | Sort-Object Name)
 $portableOptional = @(Get-ChildItem -LiteralPath (Join-Path $driveRoot "_PortableApps") -Directory |

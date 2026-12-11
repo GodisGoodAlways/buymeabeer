@@ -101,7 +101,14 @@ The package also holds `OPTIONAL-APPS.md`. It lists the apps that are not in the
 ZIP, so users can install them from the launcher's Packages window.
 
 The GitHub Actions workflow builds `PortableStart.exe` when a version tag is
-pushed. Run the packaging script to add the full ZIP to that release.
+pushed. Run the packaging script to add the full ZIP to that release. The
+standalone exe has no Scoop copy next to it, so its Packages search finds
+nothing; search and installs need the full ZIP package.
+
+Package search reads the bucket manifests under `Scoop\buckets` directly
+(matching app names and shipped binaries, like `scoop search`), so it works
+offline and does not depend on PowerShell's table formatting. It falls back
+to `scoop search` only when no local bucket is present.
 
 ## Tests
 
